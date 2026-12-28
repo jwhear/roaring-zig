@@ -327,6 +327,44 @@ pub const Bitmap64 = opaque {
         return portableDeserializeSafe(buf);
     }
 
+    /// Performs a logical OR of `self` and the bitmap serialized in `buf` (portable
+    /// format), storing the result in `self`.  This is equivalent to calling
+    /// `portableDeserializeSafe` and then `_orInPlace`, but the serialized bitmap is
+    /// used from the buffer, without creating a bitmap.
+    ///
+    /// Returns the number of bytes read: `buf` may be longer than the bitmap.
+    /// Returns `deserialize_failed` if `buf` does not start with a valid bitmap;
+    /// `self` is then unchanged.  The whole content is validated first, so `buf`
+    /// may come from an untrusted source.
+    ///
+    /// `buf` needs no particular alignment and is not referenced after the call.
+    pub fn portableOrInPlace(self: *Bitmap64, buf: []const u8) RoaringError!usize {
+        return checkBytesRead(c.roaring64_bitmap_portable_or_inplace(conv(self), buf.ptr, buf.len));
+    }
+
+    /// Performs a logical AND of `self` and the bitmap serialized in `buf`,
+    /// storing the result in `self`.  See `portableOrInPlace`.
+    pub fn portableAndInPlace(self: *Bitmap64, buf: []const u8) RoaringError!usize {
+        return checkBytesRead(c.roaring64_bitmap_portable_and_inplace(conv(self), buf.ptr, buf.len));
+    }
+
+    /// Performs a logical AND NOT of `self` and the bitmap serialized in `buf`,
+    /// storing the result in `self`.  See `portableOrInPlace`.
+    pub fn portableAndnotInPlace(self: *Bitmap64, buf: []const u8) RoaringError!usize {
+        return checkBytesRead(c.roaring64_bitmap_portable_andnot_inplace(conv(self), buf.ptr, buf.len));
+    }
+
+    /// Performs a logical XOR of `self` and the bitmap serialized in `buf`,
+    /// storing the result in `self`.  See `portableOrInPlace`.
+    pub fn portableXorInPlace(self: *Bitmap64, buf: []const u8) RoaringError!usize {
+        return checkBytesRead(c.roaring64_bitmap_portable_xor_inplace(conv(self), buf.ptr, buf.len));
+    }
+
+    // Helper to convert a zero number of bytes read into deserialize_failed errors
+    fn checkBytesRead(n: usize) RoaringError!usize {
+        return if (n == 0) RoaringError.deserialize_failed else n;
+    }
+
     //========================== Frozen functionality =========================//
 
     /// Returns the byte size needed for a frozen view of the bitmap.

@@ -383,6 +383,144 @@ test "portableDeserializeFrozen" {
     try expect(a.eql(b));
 }
 
+const PortableOp = enum { or_, and_, andnot, xor };
+
+// Checks a portable*InPlace method against deserializing `buf` and then
+//  combining the two bitmaps.  `len` is the size of the bitmap in `buf`.
+fn checkPortableInPlace(a: *const Bitmap, buf: []const u8, len: usize) !void {
+    const b = try Bitmap.portableDeserializeSafe(buf);
+    defer b.free();
+    for (std.enums.values(PortableOp)) |op| {
+        const expected = try a.copy();
+        defer expected.free();
+        const actual = try a.copy();
+        defer actual.free();
+        const bytes_read = switch (op) {
+            .or_ => blk: {
+                expected._orInPlace(b);
+                break :blk try actual.portableOrInPlace(buf);
+            },
+            .and_ => blk: {
+                expected._andInPlace(b);
+                break :blk try actual.portableAndInPlace(buf);
+            },
+            .andnot => blk: {
+                expected._andnotInPlace(b);
+                break :blk try actual.portableAndnotInPlace(buf);
+            },
+            .xor => blk: {
+                expected._xorInPlace(b);
+                break :blk try actual.portableXorInPlace(buf);
+            },
+        };
+        try expect(bytes_read == len);
+        try expect(actual.eql(expected));
+        try expect(actual.cardinality() == expected.cardinality());
+    }
+}
+
+// Checks that the portable*InPlace methods reject `buf` and leave `a` unchanged.
+fn checkPortableInPlaceFails(a: *Bitmap, buf: []const u8) !void {
+    const before = try a.copy();
+    defer before.free();
+    const err = roaring.RoaringError.deserialize_failed;
+    try std.testing.expectError(err, a.portableOrInPlace(buf));
+    try std.testing.expectError(err, a.portableAndInPlace(buf));
+    try std.testing.expectError(err, a.portableAndnotInPlace(buf));
+    try std.testing.expectError(err, a.portableXorInPlace(buf));
+    try expect(a.eql(before));
+}
+
+// Serializes `b` at an odd address, followed by some unrelated bytes.
+// The caller frees the returned buffer; the bitmap starts at index 1.
+fn serializeUnaligned(b: *const Bitmap) ![]align(16) u8 {
+    const len = b.portableSizeInBytes();
+    const buf = try std.testing.allocator.alignedAlloc(u8, .@"16", len + 8);
+    @memset(buf, 0xFF);
+    try expect(len == b.portableSerialize(buf[1..]));
+    return buf;
+}
+
+test "portable in-place operations" {
+    // One bitmap per kind of container (array, bitset, run), an empty one, one
+    //  that has no key in common with the others, and one with all the kinds.
+    const array = try Bitmap.fromRange(0, 60000, 100);
+    defer array.free();
+    const bitset = try Bitmap.fromRange(1, 60000, 3);
+    defer bitset.free();
+    const run = try Bitmap.fromRange(1000, 50000, 1);
+    defer run.free();
+    try expect(run.runOptimize());
+    const empty = try Bitmap.create();
+    defer empty.free();
+    const disjoint = try Bitmap.fromRange(1 << 20, (1 << 20) + 60000, 7);
+    defer disjoint.free();
+    const mixed = try disjoint.copy();
+    defer mixed.free();
+    mixed._orInPlace(array);
+    mixed.addRange(65536, 131072);
+    mixed.addMany(@constCast(&[_]u32{ 131073, 200000, 4294967295 }));
+    _ = mixed.runOptimize();
+
+    const bitmaps = [_]*Bitmap{ array, bitset, run, empty, disjoint, mixed };
+    for (bitmaps) |b| {
+        const buf = try serializeUnaligned(b);
+        defer std.testing.allocator.free(buf);
+        const len = b.portableSizeInBytes();
+        for (bitmaps) |a| {
+            try checkPortableInPlace(a, buf[1..], len); // with trailing bytes
+            try checkPortableInPlace(a, buf[1..][0..len], len);
+        }
+    }
+}
+
+test "portable in-place operations: random bitmaps" {
+    var prng = std.Random.DefaultPrng.init(12345);
+    const random = prng.random();
+    for (0..200) |_| {
+        var pair: [2]*Bitmap = undefined;
+        for (&pair) |*b| {
+            b.* = try Bitmap.create();
+            for (0..random.uintLessThan(u32, 5)) |_| {
+                const key = random.uintLessThan(u32, 4);
+                const start = (key << 16) + random.uintLessThan(u32, 30000);
+                switch (random.uintLessThan(u8, 3)) {
+                    0 => for (0..random.uintLessThan(usize, 100)) |_| b.*.add(start + random.uintLessThan(u32, 30000)),
+                    1 => for (0..10000) |_| b.*.add(start + random.uintLessThan(u32, 30000)),
+                    else => b.*.addRange(start, start + random.uintLessThan(u32, 60000)),
+                }
+            }
+            if (random.boolean()) _ = b.*.runOptimize();
+        }
+        defer for (pair) |b| b.free();
+        const buf = try serializeUnaligned(pair[1]);
+        defer std.testing.allocator.free(buf);
+        try checkPortableInPlace(pair[0], buf[1..], pair[1].portableSizeInBytes());
+    }
+}
+
+test "portable in-place operations: invalid input" {
+    const a = try Bitmap.of(.{ 1, 2, 3, 100000 });
+    defer a.free();
+    try checkPortableInPlaceFails(a, &.{});
+    try checkPortableInPlaceFails(a, "this is not a serialized bitmap");
+
+    // All the truncated versions of a bitmap with three kinds of containers
+    const b = try Bitmap.fromRange(0, 65536, 3);
+    defer b.free();
+    b.addRange(65536, 80000);
+    b.addMany(@constCast(&[_]u32{ 200000, 200002, 200004 }));
+    _ = b.runOptimize();
+    const len = b.portableSizeInBytes();
+    const buf = try serializeUnaligned(b);
+    defer std.testing.allocator.free(buf);
+    for (0..len) |n| try checkPortableInPlaceFails(a, buf[1..][0..n]);
+
+    // The array container is at the end: make its values unsorted
+    std.mem.writeInt(u16, buf[len - 1 ..][0..2], 0, .little);
+    try checkPortableInPlaceFails(a, buf[1..][0..len]);
+}
+
 // Run this test last: it sets and then unsets the memory allocator
 test "custom allocator" {
     roaring.setAllocator(std.testing.allocator);
