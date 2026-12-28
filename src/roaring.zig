@@ -14,6 +14,10 @@ const c = @cImport({
 });
 const std = @import("std");
 
+// This is an inline function in roaring.h.  Zig cannot translate its body, which
+//  involves C11 atomics and SIMD intrinsics, so call the compiled C function.
+extern fn roaring_bitmap_contains(r: *const c.roaring_bitmap_t, val: u32) bool;
+
 ///
 pub const RoaringError = error{
     ///
@@ -282,7 +286,7 @@ pub const Bitmap = extern struct {
 
     /// Returns true if the bitmap contains `x`
     pub fn contains(self: *const Bitmap, x: u32) bool {
-        return c.roaring_bitmap_contains(conv(self), x);
+        return roaring_bitmap_contains(conv(self), x);
     }
 
     /// Check whether a range of values from range_start (included)
@@ -532,6 +536,45 @@ pub const Bitmap = extern struct {
     ///
     pub fn portableSizeInBytes(self: *const Bitmap) usize {
         return c.roaring_bitmap_portable_size_in_bytes(conv(self));
+    }
+
+    /// Performs a logical OR of `self` and the bitmap serialized in `buf` (portable
+    /// format), storing the result in `self`.  This is equivalent to calling
+    /// `portableDeserializeSafe` and then `_orInPlace`, but the serialized bitmap is
+    /// used from the buffer, without creating a bitmap.
+    ///
+    /// Returns the number of bytes read: `buf` may be longer than the bitmap.
+    /// Returns `deserialize_failed` if `buf` does not start with a valid bitmap;
+    /// `self` is then unchanged.  The whole content is validated first, so `buf`
+    /// may come from an untrusted source.
+    ///
+    /// `buf` needs no particular alignment and is not referenced after the call.
+    /// `self` must not be a view returned by `portableDeserializeFrozen`.
+    pub fn portableOrInPlace(self: *Bitmap, buf: []const u8) RoaringError!usize {
+        return checkBytesRead(c.roaring_bitmap_portable_or_inplace(conv(self), buf.ptr, buf.len));
+    }
+
+    /// Performs a logical AND of `self` and the bitmap serialized in `buf`,
+    /// storing the result in `self`.  See `portableOrInPlace`.
+    pub fn portableAndInPlace(self: *Bitmap, buf: []const u8) RoaringError!usize {
+        return checkBytesRead(c.roaring_bitmap_portable_and_inplace(conv(self), buf.ptr, buf.len));
+    }
+
+    /// Performs a logical AND NOT of `self` and the bitmap serialized in `buf`,
+    /// storing the result in `self`.  See `portableOrInPlace`.
+    pub fn portableAndnotInPlace(self: *Bitmap, buf: []const u8) RoaringError!usize {
+        return checkBytesRead(c.roaring_bitmap_portable_andnot_inplace(conv(self), buf.ptr, buf.len));
+    }
+
+    /// Performs a logical XOR of `self` and the bitmap serialized in `buf`,
+    /// storing the result in `self`.  See `portableOrInPlace`.
+    pub fn portableXorInPlace(self: *Bitmap, buf: []const u8) RoaringError!usize {
+        return checkBytesRead(c.roaring_bitmap_portable_xor_inplace(conv(self), buf.ptr, buf.len));
+    }
+
+    // Helper to convert a zero number of bytes read into deserialize_failed errors
+    fn checkBytesRead(n: usize) RoaringError!usize {
+        return if (n == 0) RoaringError.deserialize_failed else n;
     }
 
     //========================= Frozen functionality =========================//

@@ -5,7 +5,7 @@ This library implements Zig bindings for the [CRoaring library](https://github.c
 Any C function that begins with `roaring_bitmap_` is a method of the `Bitmap` struct, e.g. `roaring_bitmap_add` becomes `Bitmap.add`.  Because `and` and `or` are Zig keywords, the bitwise operators `and`, `or`, and `xor` are consistently prefixed with an underscore, e.g. `Bitmap._or` and `Bitmap._orCardinality`.  All functions have been renamed to Zig's naming convention (camel-case).
 
 ## Versions
-Current CRoaring version: 4.3.9
+Current CRoaring version: 5.8.2
 
 Current Zig version: 0.15.1
 
@@ -176,6 +176,16 @@ export fn roaring_iterator_sumall(value: u32, param: ?*anyopaque) bool {
     return true;  // iterate till the end
 }
 ```
+
+## Combining with a serialized bitmap
+If one of your bitmaps is serialized in the portable format, you can combine it with another one without deserializing it first:
+
+```zig
+// buf: []const u8, e.g. read from a file or received from the network
+const bytes_read = try r1.portableOrInPlace(buf);
+```
+
+There are also `portableAndInPlace`, `portableAndnotInPlace` and `portableXorInPlace`, and `Bitmap64` has the same four methods.  The content of `buf` is validated first: if it is not a valid bitmap, you get `error.deserialize_failed` and `r1` is unchanged.
 
 ## Memory Allocations
 By default CRoaring uses the libc `malloc` and friends to perform memory management.  Operations that return a new bitmap cause at least one allocation, these methods are checked to ensure that the allocation succeeded and will return an error rather than a null pointer.
